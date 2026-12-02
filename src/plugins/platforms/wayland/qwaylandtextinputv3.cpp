@@ -219,7 +219,10 @@ void QWaylandTextInputv3::zwp_text_input_v3_done(uint32_t serial)
     qCDebug(qLcQpaWaylandTextInput) << Q_FUNC_INFO << "PREEDIT" << m_pendingPreeditString.text << newCursorIndex;
 
     QList<QInputMethodEvent::Attribute> attributes;
-    {
+    // An empty preedit finishes composition. Cursor/format attributes would
+    // keep QQuickTextInput's hasImState set even after the committed text has
+    // arrived, preventing applications from resuming ordinary key handling.
+    if (!m_pendingPreeditString.text.isEmpty()) {
         if (m_pendingPreeditString.cursorBegin == -1 &&
             m_pendingPreeditString.cursorEnd == -1) {
             QInputMethodEvent::Attribute attribute(QInputMethodEvent::Cursor,
