@@ -42,6 +42,8 @@
 #include <qpa/qplatforminputcontext.h>
 #include <qpa/qplatformtheme.h>
 #include <QDebug>
+#include <QtCore/QVariant>
+#include <QtGui/QWindow>
 
 #include <unistd.h>
 #include <fcntl.h>
@@ -175,6 +177,10 @@ QWaylandInputDevice::Pointer::Pointer(QWaylandInputDevice *seat)
 
 QWaylandInputDevice::Pointer::~Pointer()
 {
+    if (QObject *guard = property("_q_lumenPressedSurfaceGuard").value<QObject *>()) {
+        setProperty("_q_lumenPressedSurfaceGuard", QVariant());
+        delete guard;
+    }
     if (version() >= 3)
         wl_pointer_release(object());
     else
@@ -860,6 +866,38 @@ void QWaylandInputDevice::Pointer::pointer_button(uint32_t serial, uint32_t time
     }
 
     mLastButton = qt_button;
+
+    // Focus invalidation disconnects the ordinary focus-destroy listener. Keep
+    // the exact surface that owns this press observed until its last release,
+    // so retiring a pressed popup cannot strand the application's button state.
+    QObject *guard = property("_q_lumenPressedSurfaceGuard").value<QObject *>();
+    if (state && guard && guard->property("surface").value<QObject *>() != surface) {
+        setProperty("_q_lumenPressedSurfaceGuard", QVariant());
+        delete guard;
+        guard = nullptr;
+    }
+    if (state && !guard) {
+        guard = new QObject(this);
+        guard->setProperty("surface", QVariant::fromValue<QObject *>(surface));
+        setProperty("_q_lumenPressedSurfaceGuard", QVariant::fromValue(guard));
+        auto retirePress = [this, guard] {
+            if (property("_q_lumenPressedSurfaceGuard").value<QObject *>() != guard)
+                return;
+            setProperty("_q_lumenPressedSurfaceGuard", QVariant());
+            mButtons = Qt::NoButton;
+            releaseButtons();
+            guard->deleteLater();
+        };
+        connect(surface, &QObject::destroyed, guard, retirePress);
+        if (QWaylandWindow *window = surface->waylandWindow())
+            connect(window->window(), &QWindow::visibleChanged, guard, [retirePress](bool visible) {
+            if (!visible)
+                retirePress();
+        });
+    } else if (!state && mButtons == Qt::NoButton && guard) {
+        setProperty("_q_lumenPressedSurfaceGuard", QVariant());
+        delete guard;
+    }
 
     if (state)
         mButtons |= qt_button;
